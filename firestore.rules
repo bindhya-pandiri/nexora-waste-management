@@ -1,0 +1,1029 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Platform: NEXORA WASTE MANAGEMENT
+    // Aligned with src/types/index.ts, src/services/*.ts, and server/src/routes/cctv.ts
+    // Auth: Firebase Authentication (roles via custom claims or users/{uid}.role)
+    // Roles: 'citizen' | 'admin' | 'worker'
+    //
+    // Collection: users/{uid}
+    // Document ID: Firebase Auth UID
+    // Fields:
+    //   - uid: string (required, immutable, matches doc ID & auth UID, 1..128)
+    //   - email: string (required, immutable, valid email, 3..254)
+    //   - displayName: string (required, 1..120)
+    //   - role: string (required, immutable from client, 'citizen' | 'admin' | 'worker')
+    //     * Self-registration on client ONLY allows role == 'citizen'
+    //     * Admin & worker accounts are provisioned via Firebase Admin SDK
+    //   - active: bool (required, must be true on citizen create; admin may toggle)
+    //   - phone: string | null (optional, 0..32)
+    //   - zone: string | null (optional, 0..120)
+    //   - avatarUrl: string | null (optional, empty or valid http/https URL, <= 1000)
+    //   - employeeId: string | null (optional, admin-SDK provisioned, immutable, <= 64)
+    //   - createdBy: string | null (optional, admin-SDK provisioned, immutable, <= 128)
+    //   - createdAt: timestamp (optional/recommended, immutable, recent on create)
+    //   - updatedAt: timestamp | null (optional)
+    //
+    // Collection: reports/{reportId}
+    // Document ID: generated report ID (e.g., NXR-RPT-...)
+    // Fields:
+    //   - id: string (optional, immutable, <= 80)
+    //   - source: string (required, immutable, 'citizen' | 'cctv')
+    //   - reporterId: string | null (required non-empty for 'citizen', immutable, 1..128)
+    //   - reporterName: string | null (optional, immutable, 0..120) -- NO email/phone PII
+    //   - cameraId: string | null (optional, immutable, <= 80)
+    //   - cameraName: string | null (optional, immutable, <= 160)
+    //   - imageUrl: string (required; non-empty http/https URL for 'citizen'; empty allowed for 'cctv' fallback, <= 1000)
+    //   - storagePath: string | null (optional, immutable, <= 300)
+    //   - latitude: number (required, immutable, -90..90)
+    //   - longitude: number (required, immutable, -180..180)
+    //   - address: string | null (optional, immutable, 0..300)
+    //   - zone: string (required, immutable, 1..120)
+    //   - wasteCategory: string (required, 'plastic'|'organic'|'mixed'|'construction'|'electronic'|'hazardous'|'overflowing_bin'|'other')
+    //   - severity: string (required, 'low' | 'medium' | 'high' | 'critical')
+    //   - status: string (required, 'pending' | 'verified' | 'assigned' | 'in_progress' | 'awaiting_verification' | 'resolved' | 'rejected')
+    //   - description: string (required, immutable, 0..1500)
+    //   - captureMethod: string (required, immutable, 'live_camera' | 'demo_cctv_feed' | 'live_cctv_feed')
+    //     * Citizen create strictly enforces 'live_camera'
+    //   - aiAnalysis: map | null (optional, immutable, AIWasteAnalysis structure)
+    //   - assignedWorkerId: string | null (optional, admin-managed, <= 128)
+    //   - assignedWorkerName: string | null (optional, admin-managed, <= 120)
+    //   - activeTaskId: string | null (optional, admin-managed, <= 80)
+    //   - beforePhotoUrl: string | null (optional, admin-managed proof copy on approval, <= 1000)
+    //   - afterPhotoUrl: string | null (optional, admin-managed proof copy on approval, <= 1000)
+    //   - resolvedAt: timestamp | null (optional, admin-managed)
+    //   - createdAt: timestamp (required, immutable, recent on create)
+    //   - updatedAt: timestamp | null (optional)
+    //
+    // Collection: cameras/{cameraId}
+    // Document ID: cameraCode / generated ID
+    // Fields:
+    //   - id: string (optional, immutable, <= 80)
+    //   - cameraCode: string (required, immutable, 1..80)
+    //   - name: string (required, 1..160)
+    //   - zone: string (required, 1..120)
+    //   - latitude: number (required, -90..90)
+    //   - longitude: number (required, -180..180)
+    //   - description: string (required, 0..500)
+    //   - sourceType: string (required, 'demo_video' | 'live_camera')
+    //   - status: string (required, 'online' | 'offline' | 'analyzing' | 'active' | 'inactive' | 'maintenance')
+    //   - lastAnalyzedAt: timestamp | null (optional)
+    //   - totalDetections: int (optional, 0..1000000)
+    //   - createdBy: string | null (optional, immutable, <= 128)
+    //   - createdAt: timestamp (required, immutable)
+    //   - updatedAt: timestamp | null (optional)
+    //
+    // Collection: cctvSessions/{sessionId}
+    // Document ID: generated session ID (e.g., NXR-SES-...)
+    // Fields:
+    //   - id: string (optional, immutable, <= 80)
+    //   - cameraId: string (required, immutable, 1..80)
+    //   - cameraName: string (optional, <= 160)
+    //   - zone: string (optional, <= 120)
+    //   - sourceType: string (optional, 'demo_video' | 'live_camera')
+    //   - sourceLabel: string (optional, <= 200)
+    //   - intervalSec: number (optional, 0.5..120)
+    //   - confidenceThreshold: number (optional, 0..100)
+    //   - framesAnalyzed: int (optional, 0..100000)
+    //   - wasteDetections: int (optional, 0..100000)
+    //   - reportsCreated: int (optional, 0..100000)
+    //   - analyzedBy: string | null (optional, immutable, <= 128)
+    //   - analyzedByName: string | null (optional, <= 120)
+    //   - status: string (required, 'running' | 'completed' | 'failed')
+    //   - createdAt: timestamp (required, immutable)
+    //   - completedAt: timestamp | null (optional)
+    //   - updatedAt: timestamp | null (optional)
+    //
+    // Collection: cctvDetections/{detectionId}
+    // Document ID: generated detection ID (e.g., NXR-DET-...)
+    // Fields:
+    //   - id: string (optional, immutable, <= 80)
+    //   - sessionId: string | null (optional, immutable, <= 100)
+    //   - cameraId: string (required, immutable, 1..80)
+    //   - cameraName: string (optional, <= 160)
+    //   - zone: string (optional, <= 120)
+    //   - latitude: number | null (optional, -90..90)
+    //   - longitude: number | null (optional, -180..180)
+    //   - timestampSec: number | null (optional, 0..86400)
+    //   - imageUrl: string | null (optional, empty or valid http/https URL, <= 1000)
+    //   - detected: bool (required)
+    //   - flagged: bool (optional)
+    //   - confidence: number (required, 0..100)
+    //   - severity: string (required, 'none' | 'low' | 'medium' | 'high' | 'critical')
+    //   - wasteCategory: string (required, waste category enum)
+    //   - wasteTypes: list<string> (optional, max 10 items, each <= 60)
+    //   - estimatedVolume: string | null (optional, <= 100)
+    //   - summary: string (required, 0..1000)
+    //   - recommendedAction: string | null (optional, <= 500)
+    //   - detectedZones: list<map> (optional, max 6 items, { label, locationHint })
+    //   - model: string | null (optional, <= 100)
+    //   - createdReportId: string | null (optional, <= 80)
+    //   - analyzedAt: timestamp (required, immutable)
+    //   - createdAt: timestamp | null (optional, immutable)
+    //   - updatedAt: timestamp | null (optional)
+    //
+    // Collection: cleaningTasks/{taskId}
+    // Document ID: generated task ID (e.g., NXR-TSK-...)
+    // Fields:
+    //   - id: string (optional, immutable, <= 80)
+    //   - reportId: string (required, immutable, 1..80)
+    //   - reportImageUrl: string | null (optional, immutable, empty or valid http/https URL <= 1000)
+    //   - latitude: number | null (optional, immutable, -90..90)
+    //   - longitude: number | null (optional, immutable, -180..180)
+    //   - zone: string | null (optional, immutable, <= 120)
+    //   - wasteCategory: string | null (optional, immutable, waste category enum)
+    //   - severity: string | null (optional, immutable, report severity enum)
+    //   - description: string | null (optional, immutable, <= 1500)
+    //   - workerId: string (required, worker cannot change, admin may reassign, 1..128)
+    //   - workerName: string (required, worker cannot change, admin may reassign, 1..120)
+    //   - assignedBy: string (required, immutable, 1..128)
+    //   - assignedByName: string | null (optional, immutable, <= 120)
+    //   - instructions: string | null (optional, admin-managed, <= 1500)
+    //   - status: string (required, 'assigned' | 'in_progress' | 'awaiting_verification' | 'completed' | 'rework_required' | 'rejected')
+    //   - beforePhotoUrl: string | null (optional, worker-managed, valid http/https URL <= 1000)
+    //   - afterPhotoUrl: string | null (optional, worker-managed, valid http/https URL <= 1000)
+    //   - workerNotes: string | null (optional, worker-managed, <= 1500)
+    //   - aiVerification: map | null (optional, admin-managed AICleanupVerification)
+    //   - adminReviewNotes: string | null (optional, admin-managed, <= 1500)
+    //   - startedAt: timestamp | null (optional, worker-managed)
+    //   - submittedAt: timestamp | null (optional, worker-managed)
+    //   - completedAt: timestamp | null (optional, admin-managed)
+    //   - createdAt: timestamp (required, immutable)
+    //   - updatedAt: timestamp | null (optional)
+    //
+    // Collection: notifications/{notificationId}
+    // Document ID: generated notification ID (e.g., NXR-NTF-...)
+    // Fields:
+    //   - id: string (optional, immutable, <= 80)
+    //   - recipientId: string (required if recipientRole absent, immutable, 1..128)
+    //   - recipientRole: string | null (optional, immutable, 'citizen' | 'worker' | 'admin')
+    //   - type: string (required, immutable, NotificationType enum)
+    //   - title: string (required, immutable, 1..140)
+    //   - message: string (required, immutable, 1..1000)
+    //   - link: string | null (optional, immutable, empty, relative path, or http/https URL, <= 300)
+    //   - relatedId: string | null (optional, immutable, <= 128)
+    //   - read: bool (required, false on create, recipient may only set to true)
+    //   - createdAt: timestamp (required, immutable, recent on create)
+    //   - updatedAt: timestamp | null (optional)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged(uidField) {
+      return request.resource.data[uidField] == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    // Active account check (blocks accounts disabled via users/{uid}.active == false).
+    // Falls back to true ONLY if no users/{uid} document exists yet (e.g., claim-only bootstrap).
+    function isActiveUser() {
+      return isAuthenticated() && (
+        !exists(userDocPath()) ||
+        get(userDocPath()).data.active == true
+      );
+    }
+
+    // Trusted authority only: Firebase Auth custom claim OR stored users/{uid}.role.
+    // Never trusts client-supplied request.resource.data.
+    function isAdmin() {
+      return isActiveUser() && (
+        request.auth.token.role == 'admin' ||
+        (exists(userDocPath()) && get(userDocPath()).data.role == 'admin')
+      );
+    }
+
+    function isWorker() {
+      return isActiveUser() && (
+        request.auth.token.role == 'worker' ||
+        (exists(userDocPath()) && get(userDocPath()).data.role == 'worker')
+      );
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalStringOrNull(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() > 0 &&
+        url.size() <= 1000 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isOptionalUrlOrNull(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && (
+          data[field].size() == 0 ||
+          (data[field].size() <= maxLen &&
+            (data[field].matches("^https://.*") || data[field].matches("^http://.*")))
+        ));
+    }
+
+    function isOptionalActionLinkOrNull(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= 300 && (
+          data[field].size() == 0 ||
+          data[field] == "/" ||
+          data[field].matches("^/[^/].*") ||
+          data[field].matches("^https://.*") ||
+          data[field].matches("^http://.*")
+        ));
+    }
+
+    function isOptionalTimestampOrNull(data, field) {
+      return !(field in data) || data[field] == null || data[field] is timestamp;
+    }
+
+    // Allows serverTimestamp() (== request.time) and tolerates up to 5 min client clock skew.
+    function isRecentOrNow(time) {
+      return time is timestamp &&
+        time >= request.time - duration.value(5, 'm') &&
+        time <= request.time + duration.value(5, 'm');
+    }
+
+    function isValidLatitude(lat) {
+      return lat is number && lat >= -90 && lat <= 90;
+    }
+
+    function isValidLongitude(lng) {
+      return lng is number && lng >= -180 && lng <= 180;
+    }
+
+    function isOptionalLatitudeOrNull(data, field) {
+      return !(field in data) || data[field] == null || isValidLatitude(data[field]);
+    }
+
+    function isOptionalLongitudeOrNull(data, field) {
+      return !(field in data) || data[field] == null || isValidLongitude(data[field]);
+    }
+
+    function isOptionalNumberRangeOrNull(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptionalIntRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidWasteCategory(cat) {
+      return cat in [
+        'plastic',
+        'organic',
+        'mixed',
+        'construction',
+        'electronic',
+        'hazardous',
+        'overflowing_bin',
+        'other'
+      ];
+    }
+
+    function isValidReportSeverity(sev) {
+      return sev in ['low', 'medium', 'high', 'critical'];
+    }
+
+    function isValidDetectionSeverity(sev) {
+      return sev in ['none', 'low', 'medium', 'high', 'critical'];
+    }
+
+    function isValidReportStatus(status) {
+      return status in [
+        'pending',
+        'verified',
+        'assigned',
+        'in_progress',
+        'awaiting_verification',
+        'resolved',
+        'rejected'
+      ];
+    }
+
+    function isValidTaskStatus(status) {
+      return status in [
+        'assigned',
+        'in_progress',
+        'awaiting_verification',
+        'completed',
+        'rework_required',
+        'rejected'
+      ];
+    }
+
+    function isValidRole(role) {
+      return role in ['citizen', 'admin', 'worker'];
+    }
+
+    function isValidNotificationType(t) {
+      return t in [
+        'report_created',
+        'cctv_alert',
+        'task_assigned',
+        'task_submitted',
+        'task_completed',
+        'rework_required',
+        'status_updated'
+      ];
+    }
+
+    function isValidStringListItem(list, idx, maxLen) {
+      return list.size() <= idx || (list[idx] is string && list[idx].size() <= maxLen);
+    }
+
+    function isOptionalWasteTypes(data) {
+      return !('wasteTypes' in data) ||
+        data.wasteTypes == null || (
+          data.wasteTypes is list &&
+          data.wasteTypes.size() <= 10 &&
+          isValidStringListItem(data.wasteTypes, 0, 60) &&
+          isValidStringListItem(data.wasteTypes, 1, 60) &&
+          isValidStringListItem(data.wasteTypes, 2, 60) &&
+          isValidStringListItem(data.wasteTypes, 3, 60) &&
+          isValidStringListItem(data.wasteTypes, 4, 60) &&
+          isValidStringListItem(data.wasteTypes, 5, 60) &&
+          isValidStringListItem(data.wasteTypes, 6, 60) &&
+          isValidStringListItem(data.wasteTypes, 7, 60) &&
+          isValidStringListItem(data.wasteTypes, 8, 60) &&
+          isValidStringListItem(data.wasteTypes, 9, 60)
+        );
+    }
+
+    function isValidDetectedZoneItem(list, idx) {
+      return list.size() <= idx || (
+        list[idx] is map &&
+        list[idx].keys().hasOnly(['label', 'locationHint']) &&
+        list[idx].keys().hasAll(['label', 'locationHint']) &&
+        isBoundedString(list[idx].label, 0, 120) &&
+        isBoundedString(list[idx].locationHint, 0, 200)
+      );
+    }
+
+    function isOptionalDetectedZones(data) {
+      return !('detectedZones' in data) ||
+        data.detectedZones == null || (
+          data.detectedZones is list &&
+          data.detectedZones.size() <= 6 &&
+          isValidDetectedZoneItem(data.detectedZones, 0) &&
+          isValidDetectedZoneItem(data.detectedZones, 1) &&
+          isValidDetectedZoneItem(data.detectedZones, 2) &&
+          isValidDetectedZoneItem(data.detectedZones, 3) &&
+          isValidDetectedZoneItem(data.detectedZones, 4) &&
+          isValidDetectedZoneItem(data.detectedZones, 5)
+        );
+    }
+
+    function isOptionalAiAnalysis(data) {
+      return !('aiAnalysis' in data) ||
+        data.aiAnalysis == null || (
+          data.aiAnalysis is map &&
+          data.aiAnalysis.keys().hasOnly([
+            'detected',
+            'confidence',
+            'wasteTypes',
+            'estimatedVolume',
+            'summary',
+            'recommendedAction',
+            'detectedZones',
+            'frameTimestampSec',
+            'model',
+            'analyzedAt'
+          ]) &&
+          data.aiAnalysis.keys().hasAll([
+            'detected',
+            'confidence',
+            'summary',
+            'recommendedAction'
+          ]) &&
+          data.aiAnalysis.detected is bool &&
+          data.aiAnalysis.confidence is number &&
+          data.aiAnalysis.confidence >= 0 &&
+          data.aiAnalysis.confidence <= 100 &&
+          isOptionalWasteTypes(data.aiAnalysis) &&
+          isOptionalStringOrNull(data.aiAnalysis, 'estimatedVolume', 100) &&
+          isBoundedString(data.aiAnalysis.summary, 0, 1000) &&
+          isBoundedString(data.aiAnalysis.recommendedAction, 0, 500) &&
+          isOptionalDetectedZones(data.aiAnalysis) &&
+          isOptionalNumberRangeOrNull(data.aiAnalysis, 'frameTimestampSec', 0, 86400) &&
+          isOptionalStringOrNull(data.aiAnalysis, 'model', 100) &&
+          (!('analyzedAt' in data.aiAnalysis) ||
+            data.aiAnalysis.analyzedAt == null ||
+            data.aiAnalysis.analyzedAt is timestamp ||
+            isBoundedString(data.aiAnalysis.analyzedAt, 1, 64))
+        );
+    }
+
+    function isOptionalAiVerification(data) {
+      return !('aiVerification' in data) ||
+        data.aiVerification == null || (
+          data.aiVerification is map &&
+          data.aiVerification.keys().hasOnly([
+            'cleaned',
+            'confidence',
+            'cleanlinessScore',
+            'summary',
+            'remainingWaste',
+            'recommendedNextStep',
+            'model',
+            'verifiedAt'
+          ]) &&
+          data.aiVerification.keys().hasAll([
+            'cleaned',
+            'confidence',
+            'cleanlinessScore',
+            'summary',
+            'remainingWaste',
+            'recommendedNextStep'
+          ]) &&
+          data.aiVerification.cleaned is bool &&
+          data.aiVerification.confidence is number &&
+          data.aiVerification.confidence >= 0 &&
+          data.aiVerification.confidence <= 100 &&
+          data.aiVerification.cleanlinessScore is number &&
+          data.aiVerification.cleanlinessScore >= 0 &&
+          data.aiVerification.cleanlinessScore <= 100 &&
+          isBoundedString(data.aiVerification.summary, 0, 1000) &&
+          isBoundedString(data.aiVerification.remainingWaste, 0, 500) &&
+          isBoundedString(data.aiVerification.recommendedNextStep, 0, 500) &&
+          isOptionalStringOrNull(data.aiVerification, 'model', 100) &&
+          (!('verifiedAt' in data.aiVerification) ||
+            data.aiVerification.verifiedAt == null ||
+            data.aiVerification.verifiedAt is timestamp ||
+            isBoundedString(data.aiVerification.verifiedAt, 1, 64))
+        );
+    }
+
+    // ===============================================================
+    // Domain Validators (called in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      return hasOnlyAllowedFields(data, [
+          'uid', 'email', 'displayName', 'role', 'active',
+          'phone', 'zone', 'avatarUrl', 'employeeId', 'createdBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['uid', 'email', 'displayName', 'role', 'active']) &&
+        isBoundedString(data.uid, 1, 128) &&
+        data.uid == uid &&
+        isValidEmail(data.email) &&
+        isBoundedString(data.displayName, 1, 120) &&
+        isValidRole(data.role) &&
+        data.active is bool &&
+        isOptionalStringOrNull(data, 'phone', 32) &&
+        isOptionalStringOrNull(data, 'zone', 120) &&
+        isOptionalUrlOrNull(data, 'avatarUrl', 1000) &&
+        isOptionalStringOrNull(data, 'employeeId', 64) &&
+        isOptionalStringOrNull(data, 'createdBy', 128) &&
+        isOptionalTimestampOrNull(data, 'createdAt') &&
+        isOptionalTimestampOrNull(data, 'updatedAt');
+    }
+
+    function isValidReport(data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'source', 'reporterId', 'reporterName',
+          'cameraId', 'cameraName', 'imageUrl', 'storagePath',
+          'latitude', 'longitude', 'address', 'zone',
+          'wasteCategory', 'severity', 'status', 'description',
+          'captureMethod', 'aiAnalysis',
+          'assignedWorkerId', 'assignedWorkerName', 'activeTaskId',
+          'beforePhotoUrl', 'afterPhotoUrl',
+          'resolvedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'source', 'captureMethod', 'status', 'imageUrl',
+          'latitude', 'longitude', 'zone', 'description',
+          'wasteCategory', 'severity', 'createdAt'
+        ]) &&
+        isOptionalStringOrNull(data, 'id', 80) &&
+        data.source in ['citizen', 'cctv'] &&
+        data.captureMethod in ['live_camera', 'demo_cctv_feed', 'live_cctv_feed'] &&
+        isValidReportStatus(data.status) &&
+        isValidLatitude(data.latitude) &&
+        isValidLongitude(data.longitude) &&
+        isBoundedString(data.zone, 1, 120) &&
+        isBoundedString(data.description, 0, 1500) &&
+        isValidWasteCategory(data.wasteCategory) &&
+        isValidReportSeverity(data.severity) &&
+        data.createdAt is timestamp &&
+        (
+          (data.source == 'citizen' &&
+            'reporterId' in data &&
+            isBoundedString(data.reporterId, 1, 128) &&
+            data.captureMethod == 'live_camera' &&
+            isValidUrl(data.imageUrl)) ||
+          (data.source == 'cctv' &&
+            data.imageUrl is string &&
+            (data.imageUrl.size() == 0 || isValidUrl(data.imageUrl)))
+        ) &&
+        isOptionalStringOrNull(data, 'reporterId', 128) &&
+        isOptionalStringOrNull(data, 'reporterName', 120) &&
+        isOptionalStringOrNull(data, 'cameraId', 80) &&
+        isOptionalStringOrNull(data, 'cameraName', 160) &&
+        isOptionalStringOrNull(data, 'storagePath', 300) &&
+        isOptionalStringOrNull(data, 'address', 300) &&
+        isOptionalAiAnalysis(data) &&
+        isOptionalStringOrNull(data, 'assignedWorkerId', 128) &&
+        isOptionalStringOrNull(data, 'assignedWorkerName', 120) &&
+        isOptionalStringOrNull(data, 'activeTaskId', 80) &&
+        isOptionalUrlOrNull(data, 'beforePhotoUrl', 1000) &&
+        isOptionalUrlOrNull(data, 'afterPhotoUrl', 1000) &&
+        isOptionalTimestampOrNull(data, 'resolvedAt') &&
+        isOptionalTimestampOrNull(data, 'updatedAt');
+    }
+
+    function isValidCamera(data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'cameraCode', 'name', 'zone',
+          'latitude', 'longitude', 'description',
+          'sourceType', 'status', 'lastAnalyzedAt',
+          'totalDetections', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'cameraCode', 'name', 'zone',
+          'latitude', 'longitude', 'sourceType', 'status', 'createdAt'
+        ]) &&
+        isOptionalStringOrNull(data, 'id', 80) &&
+        isBoundedString(data.cameraCode, 1, 80) &&
+        isBoundedString(data.name, 1, 160) &&
+        isBoundedString(data.zone, 1, 120) &&
+        isValidLatitude(data.latitude) &&
+        isValidLongitude(data.longitude) &&
+        isOptionalStringOrNull(data, 'description', 500) &&
+        data.sourceType in ['demo_video', 'live_camera'] &&
+        data.status in ['online', 'offline', 'analyzing', 'active', 'inactive', 'maintenance'] &&
+        data.createdAt is timestamp &&
+        isOptionalTimestampOrNull(data, 'lastAnalyzedAt') &&
+        isOptionalIntRange(data, 'totalDetections', 0, 1000000) &&
+        isOptionalStringOrNull(data, 'createdBy', 128) &&
+        isOptionalTimestampOrNull(data, 'updatedAt');
+    }
+
+    function isValidCctvSession(data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'cameraId', 'cameraName', 'zone',
+          'sourceType', 'sourceLabel', 'intervalSec', 'confidenceThreshold',
+          'framesAnalyzed', 'wasteDetections', 'reportsCreated',
+          'analyzedBy', 'analyzedByName', 'status',
+          'createdAt', 'completedAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['cameraId', 'status', 'createdAt']) &&
+        isOptionalStringOrNull(data, 'id', 80) &&
+        isBoundedString(data.cameraId, 1, 80) &&
+        isOptionalStringOrNull(data, 'cameraName', 160) &&
+        isOptionalStringOrNull(data, 'zone', 120) &&
+        (!('sourceType' in data) || data.sourceType == null ||
+          data.sourceType in ['demo_video', 'live_camera']) &&
+        isOptionalStringOrNull(data, 'sourceLabel', 200) &&
+        isOptionalNumberRangeOrNull(data, 'intervalSec', 0.5, 120) &&
+        isOptionalNumberRangeOrNull(data, 'confidenceThreshold', 0, 100) &&
+        isOptionalIntRange(data, 'framesAnalyzed', 0, 100000) &&
+        isOptionalIntRange(data, 'wasteDetections', 0, 100000) &&
+        isOptionalIntRange(data, 'reportsCreated', 0, 100000) &&
+        isOptionalStringOrNull(data, 'analyzedBy', 128) &&
+        isOptionalStringOrNull(data, 'analyzedByName', 120) &&
+        data.status in ['running', 'completed', 'failed'] &&
+        data.createdAt is timestamp &&
+        isOptionalTimestampOrNull(data, 'completedAt') &&
+        isOptionalTimestampOrNull(data, 'updatedAt');
+    }
+
+    function isValidCctvDetection(data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'sessionId', 'cameraId', 'cameraName', 'zone',
+          'latitude', 'longitude', 'timestampSec', 'imageUrl',
+          'detected', 'flagged', 'confidence', 'severity', 'wasteCategory',
+          'wasteTypes', 'estimatedVolume', 'summary', 'recommendedAction',
+          'detectedZones', 'model', 'createdReportId',
+          'analyzedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'cameraId', 'detected', 'confidence', 'severity',
+          'wasteCategory', 'summary', 'analyzedAt'
+        ]) &&
+        isOptionalStringOrNull(data, 'id', 80) &&
+        isOptionalStringOrNull(data, 'sessionId', 100) &&
+        isBoundedString(data.cameraId, 1, 80) &&
+        isOptionalStringOrNull(data, 'cameraName', 160) &&
+        isOptionalStringOrNull(data, 'zone', 120) &&
+        isOptionalLatitudeOrNull(data, 'latitude') &&
+        isOptionalLongitudeOrNull(data, 'longitude') &&
+        isOptionalNumberRangeOrNull(data, 'timestampSec', 0, 86400) &&
+        isOptionalUrlOrNull(data, 'imageUrl', 1000) &&
+        data.detected is bool &&
+        (!('flagged' in data) || data.flagged is bool) &&
+        data.confidence is number && data.confidence >= 0 && data.confidence <= 100 &&
+        isValidDetectionSeverity(data.severity) &&
+        isValidWasteCategory(data.wasteCategory) &&
+        isOptionalWasteTypes(data) &&
+        isOptionalStringOrNull(data, 'estimatedVolume', 100) &&
+        isBoundedString(data.summary, 0, 1000) &&
+        isOptionalStringOrNull(data, 'recommendedAction', 500) &&
+        isOptionalDetectedZones(data) &&
+        isOptionalStringOrNull(data, 'model', 100) &&
+        isOptionalStringOrNull(data, 'createdReportId', 80) &&
+        data.analyzedAt is timestamp &&
+        isOptionalTimestampOrNull(data, 'createdAt') &&
+        isOptionalTimestampOrNull(data, 'updatedAt');
+    }
+
+    function isValidCleaningTask(data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'reportId', 'reportImageUrl', 'latitude', 'longitude',
+          'zone', 'wasteCategory', 'severity', 'description',
+          'workerId', 'workerName', 'assignedBy', 'assignedByName',
+          'instructions', 'status',
+          'beforePhotoUrl', 'afterPhotoUrl', 'workerNotes',
+          'aiVerification', 'adminReviewNotes',
+          'startedAt', 'submittedAt', 'completedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'reportId', 'workerId', 'workerName', 'assignedBy', 'status', 'createdAt'
+        ]) &&
+        isOptionalStringOrNull(data, 'id', 80) &&
+        isBoundedString(data.reportId, 1, 80) &&
+        isOptionalUrlOrNull(data, 'reportImageUrl', 1000) &&
+        isOptionalLatitudeOrNull(data, 'latitude') &&
+        isOptionalLongitudeOrNull(data, 'longitude') &&
+        isOptionalStringOrNull(data, 'zone', 120) &&
+        (!('wasteCategory' in data) || data.wasteCategory == null ||
+          isValidWasteCategory(data.wasteCategory)) &&
+        (!('severity' in data) || data.severity == null ||
+          isValidReportSeverity(data.severity)) &&
+        isOptionalStringOrNull(data, 'description', 1500) &&
+        isBoundedString(data.workerId, 1, 128) &&
+        isBoundedString(data.workerName, 1, 120) &&
+        isBoundedString(data.assignedBy, 1, 128) &&
+        isOptionalStringOrNull(data, 'assignedByName', 120) &&
+        isOptionalStringOrNull(data, 'instructions', 1500) &&
+        isValidTaskStatus(data.status) &&
+        isOptionalUrlOrNull(data, 'beforePhotoUrl', 1000) &&
+        isOptionalUrlOrNull(data, 'afterPhotoUrl', 1000) &&
+        isOptionalStringOrNull(data, 'workerNotes', 1500) &&
+        isOptionalAiVerification(data) &&
+        isOptionalStringOrNull(data, 'adminReviewNotes', 1500) &&
+        isOptionalTimestampOrNull(data, 'startedAt') &&
+        isOptionalTimestampOrNull(data, 'submittedAt') &&
+        isOptionalTimestampOrNull(data, 'completedAt') &&
+        data.createdAt is timestamp &&
+        isOptionalTimestampOrNull(data, 'updatedAt');
+    }
+
+    function isValidNotification(data) {
+      return hasOnlyAllowedFields(data, [
+          'id', 'recipientId', 'recipientRole', 'type',
+          'title', 'message', 'link', 'relatedId',
+          'read', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['type', 'title', 'message', 'read', 'createdAt']) &&
+        (
+          ('recipientId' in data && isBoundedString(data.recipientId, 1, 128)) ||
+          ('recipientRole' in data && isValidRole(data.recipientRole))
+        ) &&
+        isOptionalStringOrNull(data, 'id', 80) &&
+        isOptionalStringOrNull(data, 'recipientId', 128) &&
+        (!('recipientRole' in data) || data.recipientRole == null ||
+          isValidRole(data.recipientRole)) &&
+        isValidNotificationType(data.type) &&
+        isBoundedString(data.title, 1, 140) &&
+        isBoundedString(data.message, 1, 1000) &&
+        isOptionalActionLinkOrNull(data, 'link') &&
+        isOptionalStringOrNull(data, 'relatedId', 128) &&
+        data.read is bool &&
+        data.createdAt is timestamp &&
+        isOptionalTimestampOrNull(data, 'updatedAt');
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Users (contains PII: email, phone)
+    //    - Read: self OR admin (admins list workers/staff & manage accounts)
+    //    - Create: self-signup ONLY as role == 'citizen', active == true
+    //    - Update: self (profile fields only, must be active) OR admin (active/zone/displayName/updatedAt)
+    //    - Role, uid, email are strictly immutable from client SDK
+    //    - Delete: denied on client
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+
+      allow create: if isOwner(uid) &&
+        isValidUser(request.resource.data, uid) &&
+        hasOnlyAllowedFields(request.resource.data, [
+          'uid', 'email', 'displayName', 'role', 'active',
+          'phone', 'zone', 'avatarUrl', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.role == 'citizen' &&
+        request.resource.data.active == true &&
+        (!('email' in request.auth.token) ||
+          request.resource.data.email.lower() == request.auth.token.email.lower()) &&
+        (!('createdAt' in request.resource.data) ||
+          isRecentOrNow(request.resource.data.createdAt));
+
+      allow update: if isValidUser(request.resource.data, uid) &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged(['uid', 'email', 'role', 'createdAt', 'employeeId', 'createdBy']) &&
+        (
+          (
+            isOwner(uid) &&
+            resource.data.active == true &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['displayName', 'phone', 'zone', 'avatarUrl', 'updatedAt'])
+          ) ||
+          (
+            isAdmin() &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['active', 'zone', 'displayName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 2. Reports (no PII fields allowed so signed-in users can view nearby waste map)
+    //    - Read: active signed-in users
+    //    - Create: active citizen (live_camera, pending, own reporterId, null assignment/proof fields)
+    //              OR admin (cctv/citizen, pending/assigned)
+    //    - Update: admin (workflow, assignment, proof copies) OR assigned worker (status & updatedAt only)
+    //    - Delete: admin only
+    match /reports/{reportId} {
+      allow read: if isActiveUser();
+
+      allow create: if isValidReport(request.resource.data) &&
+        isRecentOrNow(request.resource.data.createdAt) &&
+        (
+          (
+            isActiveUser() &&
+            request.resource.data.source == 'citizen' &&
+            request.resource.data.reporterId == request.auth.uid &&
+            request.resource.data.captureMethod == 'live_camera' &&
+            request.resource.data.status == 'pending' &&
+            (!('aiAnalysis' in request.resource.data) || request.resource.data.aiAnalysis == null) &&
+            (!('assignedWorkerId' in request.resource.data) || request.resource.data.assignedWorkerId == null) &&
+            (!('assignedWorkerName' in request.resource.data) || request.resource.data.assignedWorkerName == null) &&
+            (!('activeTaskId' in request.resource.data) || request.resource.data.activeTaskId == null) &&
+            (!('beforePhotoUrl' in request.resource.data) || request.resource.data.beforePhotoUrl == null) &&
+            (!('afterPhotoUrl' in request.resource.data) || request.resource.data.afterPhotoUrl == null) &&
+            (!('resolvedAt' in request.resource.data) || request.resource.data.resolvedAt == null)
+          ) ||
+          (
+            isAdmin() &&
+            request.resource.data.status in ['pending', 'assigned']
+          )
+        );
+
+      allow update: if isValidReport(request.resource.data) &&
+        areImmutableFieldsUnchanged([
+          'id', 'source', 'reporterId', 'reporterName',
+          'cameraId', 'cameraName', 'imageUrl', 'storagePath',
+          'latitude', 'longitude', 'address', 'zone',
+          'description', 'captureMethod', 'aiAnalysis', 'createdAt'
+        ]) &&
+        (
+          (
+            isAdmin() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'assignedWorkerId', 'assignedWorkerName', 'activeTaskId',
+              'resolvedAt', 'updatedAt', 'severity', 'wasteCategory',
+              'beforePhotoUrl', 'afterPhotoUrl'
+            ])
+          ) ||
+          (
+            isWorker() &&
+            'assignedWorkerId' in resource.data &&
+            resource.data.assignedWorkerId == request.auth.uid &&
+            resource.data.status in ['assigned', 'in_progress'] &&
+            request.resource.data.status in ['in_progress', 'awaiting_verification'] &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // 3. Cameras (CCTV management - strictly admin-only)
+    match /cameras/{cameraId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidCamera(request.resource.data) &&
+        (!('createdBy' in request.resource.data) ||
+          request.resource.data.createdBy == null ||
+          request.resource.data.createdBy == request.auth.uid);
+
+      allow update: if isAdmin() &&
+        isValidCamera(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'cameraCode', 'createdAt', 'createdBy']);
+
+      allow delete: if isAdmin();
+    }
+
+    // 4. CCTV Sessions (strictly admin-only; backend uses Admin SDK)
+    match /cctvSessions/{sessionId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidCctvSession(request.resource.data) &&
+        (!('analyzedBy' in request.resource.data) ||
+          request.resource.data.analyzedBy == null ||
+          request.resource.data.analyzedBy == request.auth.uid);
+
+      allow update: if isAdmin() &&
+        isValidCctvSession(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'cameraId', 'createdAt', 'analyzedBy']);
+
+      allow delete: if isAdmin();
+    }
+
+    // 5. CCTV Detections (strictly admin-only; backend uses Admin SDK)
+    match /cctvDetections/{detectionId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidCctvDetection(request.resource.data);
+
+      allow update: if isAdmin() &&
+        isValidCctvDetection(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'cameraId', 'sessionId', 'analyzedAt', 'createdAt']);
+
+      allow delete: if isAdmin();
+    }
+
+    // 6. Cleaning Tasks (least privilege: admin OR assigned worker only)
+    //    - Workers cannot reassign workerId, alter reportId/assignedBy, or mark 'completed'.
+    //    - Submitting 'awaiting_verification' requires both beforePhotoUrl & afterPhotoUrl.
+    //    - Only admins approve/complete tasks and write aiVerification/adminReviewNotes.
+    match /cleaningTasks/{taskId} {
+      allow read: if isAdmin() || (isWorker() && resource.data.workerId == request.auth.uid);
+
+      allow create: if isAdmin() &&
+        isValidCleaningTask(request.resource.data) &&
+        request.resource.data.status == 'assigned' &&
+        uidUnchanged('assignedBy') &&
+        isRecentOrNow(request.resource.data.createdAt) &&
+        (!('beforePhotoUrl' in request.resource.data) || request.resource.data.beforePhotoUrl == null) &&
+        (!('afterPhotoUrl' in request.resource.data) || request.resource.data.afterPhotoUrl == null) &&
+        (!('aiVerification' in request.resource.data) || request.resource.data.aiVerification == null) &&
+        (!('startedAt' in request.resource.data) || request.resource.data.startedAt == null) &&
+        (!('submittedAt' in request.resource.data) || request.resource.data.submittedAt == null) &&
+        (!('completedAt' in request.resource.data) || request.resource.data.completedAt == null);
+
+      allow update: if isValidCleaningTask(request.resource.data) &&
+        areImmutableFieldsUnchanged([
+          'id', 'reportId', 'reportImageUrl', 'latitude', 'longitude',
+          'zone', 'wasteCategory', 'severity', 'description',
+          'assignedBy', 'assignedByName', 'createdAt'
+        ]) &&
+        (
+          (
+            isAdmin() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'adminReviewNotes', 'aiVerification', 'completedAt',
+              'updatedAt', 'instructions', 'workerId', 'workerName'
+            ])
+          ) ||
+          (
+            isWorker() &&
+            resource.data.workerId == request.auth.uid &&
+            areImmutableFieldsUnchanged([
+              'workerId', 'workerName', 'instructions',
+              'adminReviewNotes', 'aiVerification', 'completedAt'
+            ]) &&
+            resource.data.status in ['assigned', 'in_progress', 'rework_required', 'rejected'] &&
+            request.resource.data.status in ['in_progress', 'awaiting_verification'] &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'beforePhotoUrl', 'afterPhotoUrl', 'workerNotes',
+              'startedAt', 'submittedAt', 'updatedAt'
+            ]) &&
+            (
+              request.resource.data.status != 'awaiting_verification' ||
+              (
+                'beforePhotoUrl' in request.resource.data &&
+                isValidUrl(request.resource.data.beforePhotoUrl) &&
+                'afterPhotoUrl' in request.resource.data &&
+                isValidUrl(request.resource.data.afterPhotoUrl)
+              )
+            )
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // 7. Notifications
+    //    - Read: recipient OR (admin for admin-role alerts)
+    //    - Create:
+    //        * admin (for any recipient, read == false)
+    //        * active user: admin-role report_created alert
+    //        * active worker: admin-role task_submitted alert
+    //        * active citizen: own confirmation (recipientId == auth.uid, recipientRole == 'citizen', type == 'report_created')
+    //    - Update: recipient may ONLY mark read == true (plus optional updatedAt)
+    //    - Delete: recipient OR admin
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && (
+        ('recipientId' in resource.data && resource.data.recipientId == request.auth.uid) ||
+        (isAdmin() && 'recipientRole' in resource.data && resource.data.recipientRole == 'admin')
+      );
+
+      allow create: if isValidNotification(request.resource.data) &&
+        request.resource.data.read == false &&
+        isRecentOrNow(request.resource.data.createdAt) &&
+        (
+          isAdmin() ||
+          (
+            isActiveUser() &&
+            (
+              (
+                'recipientRole' in request.resource.data &&
+                request.resource.data.recipientRole == 'admin' &&
+                (
+                  request.resource.data.type == 'report_created' ||
+                  (isWorker() && request.resource.data.type == 'task_submitted')
+                )
+              ) ||
+              (
+                'recipientId' in request.resource.data &&
+                request.resource.data.recipientId == request.auth.uid &&
+                'recipientRole' in request.resource.data &&
+                request.resource.data.recipientRole == 'citizen' &&
+                request.resource.data.type == 'report_created'
+              )
+            )
+          )
+        );
+
+      allow update: if isValidNotification(request.resource.data) &&
+        isAuthenticated() && (
+          ('recipientId' in resource.data && resource.data.recipientId == request.auth.uid) ||
+          (isAdmin() && 'recipientRole' in resource.data && resource.data.recipientRole == 'admin')
+        ) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'updatedAt']) &&
+        request.resource.data.read == true;
+
+      allow delete: if isAuthenticated() && (
+        ('recipientId' in resource.data && resource.data.recipientId == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+
+    // 8. Default Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

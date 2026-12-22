@@ -1,0 +1,60 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function getUserRole() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (request.auth.token.role == 'admin' || getUserRole() == 'admin');
+    }
+
+    function isWorker() {
+      return isSignedIn() && (request.auth.token.role == 'worker' || getUserRole() == 'worker');
+    }
+
+    function isImageUpload() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+    }
+
+    // Citizen live-camera waste report photos
+    match /reports/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.auth.uid == userId && isImageUpload();
+      allow delete: if isAdmin();
+    }
+
+    // Worker before/after sanitation verification photos
+    match /tasks/{taskId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if (isWorker() || isAdmin()) && isImageUpload();
+      allow delete: if isAdmin();
+    }
+
+    // CCTV extracted frame evidence (uploaded primarily by Admin SDK or Admin user)
+    match /cctv/{cameraId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() && isImageUpload();
+      allow delete: if isAdmin();
+    }
+
+    // User profile avatars
+    match /avatars/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.auth.uid == userId && isImageUpload();
+      allow delete: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
